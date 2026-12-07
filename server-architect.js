@@ -212,7 +212,8 @@ client.on("messageCreate", async (message) => {
     await message.channel.send("Setup hit an error. Check the bot console and confirm it has Manage Channels and Manage Roles, with its role above the roles it needs to manage.");
   }
 });
-
+console.log("Starting Discord login...");
+console.log("Token exists:", Boolean(TOKEN));
 client.login(TOKEN)
   .then(() => console.log("Discord login request accepted; waiting for gateway ready event..."))
   .catch((error) => {
