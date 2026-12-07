@@ -360,9 +360,36 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
   });
 }
 
-client.login(TOKEN)
-  .then(() => console.log("Discord login request accepted; waiting for the ready event..."))
-  .catch((error) => {
+// Checks whether this server can reach Discord's API at all. Logs the result either way.
+async function checkDiscordReachable() {
+  const started = Date.now();
+  try {
+    const res = await fetch("https://discord.com/api/v10/gateway", {
+      signal: AbortSignal.timeout(15000),
+    });
+    console.log(`Discord API reachable: HTTP ${res.status} in ${Date.now() - started} ms`);
+  } catch (error) {
+    console.error(`Discord API NOT reachable after ${Date.now() - started} ms:`, error?.cause?.code || error?.message || error);
+  }
+}
+
+async function startBot() {
+  await checkDiscordReachable();
+
+  console.log("Attempting Discord login...");
+  const stallTimer = setTimeout(() => {
+    console.error("Discord login still pending after 45 seconds. The gateway connection is stalled.");
+  }, 45000);
+
+  try {
+    await client.login(TOKEN);
+    clearTimeout(stallTimer);
+    console.log("Discord login request accepted; waiting for the ready event...");
+  } catch (error) {
+    clearTimeout(stallTimer);
     console.error("DISCORD LOGIN FAILED:", error?.message || error);
     process.exit(1);
-  });
+  }
+}
+
+startBot();
