@@ -74,24 +74,10 @@ const ROLE = {
   unverified: `${BRAND} Unverified`,
 };
 
-// Administrator can only be granted by a bot that holds it. If the bot does not,
-// fall back to the subset of administrative permissions the bot actually has.
-const ADMIN_FALLBACK = [
-  P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.ManageMessages,
-  P.ManageChannels, P.ManageRoles, P.KickMembers, P.BanMembers, P.MoveMembers,
-  P.MuteMembers, P.DeafenMembers, P.Connect, P.Speak, P.AttachFiles,
-  P.EmbedLinks, P.AddReactions, P.CreateInstantInvite,
-];
-
-async function adminPermissions(guild) {
-  const mine = (await guild.members.fetchMe()).permissions;
-  if (mine.has(P.Administrator)) return [P.Administrator];
-  return ADMIN_FALLBACK.filter((flag) => mine.has(flag));
-}
-
-async function ensureRole(guild, name, permissions) {
-  const existing = guild.roles.cache.find((r) => r.name === name);
-  return existing ?? guild.roles.create({ name, permissions, reason: REASON });
+// Roles are not created or changed by this bot. It only looks up the existing roles
+// by name. If a role is missing, the permission entries for it are skipped.
+function findRole(guild, name) {
+  return guild.roles.cache.find((r) => r.name === name) ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -229,7 +215,10 @@ function findByNames(guild, type, names) {
   return best;
 }
 
+const present = (overwrites) => overwrites.filter((o) => o.id);
+
 async function ensureCategory(guild, label, overwrites) {
+  overwrites = present(overwrites);
   const name = categoryName(label);
   const existing = findByNames(guild, ChannelType.GuildCategory, [name, legacyCategoryName(label)]);
   if (!existing) {
@@ -245,6 +234,7 @@ async function ensureChannel(guild, category, spec, overwrites) {
   const type = isVoice ? ChannelType.GuildVoice : ChannelType.GuildText;
   const name = channelName(spec.label);
   const topic = !isVoice && spec.topic ? { topic: spec.topic } : {};
+  overwrites = present(overwrites);
   const existing = findByNames(guild, type, [name, legacyChannelName(spec.label)]);
 
   if (!existing) {
@@ -260,31 +250,46 @@ async function ensureChannel(guild, category, spec, overwrites) {
 // ---------------------------------------------------------------------------
 // Setup
 // ---------------------------------------------------------------------------
+// Runs one setup step and, on failure, rethrows with the step name attached,
+// so the message in Discord and the Render logs say exactly what failed.
+async function step(name, fn) {
+  console.log(`[setup] ${name}...`);
+  try {
+    return await fn();
+  } catch (error) {
+    error.message = `${name} failed: ${error.message}`;
+    throw error;
+  }
+}
+
 async function runSetup(guild, botId) {
-  const admin = await ensureRole(guild, ROLE.admin, await adminPermissions(guild));
-  const verified = await ensureRole(guild, ROLE.verified, []);
-  await ensureRole(guild, ROLE.unverified, []); // reserved for the verification bot
+  const admin = findRole(guild, ROLE.admin);
+  const verified = findRole(guild, ROLE.verified);
+  for (const [key, role] of [["Admin", admin], ["Verified", verified]]) {
+    if (!role) console.warn(`[setup] role "${key}" not found; its permissions will be skipped`);
+  }
 
   const ids = {
     everyone: guild.roles.everyone.id,
-    admin: admin.id,
-    verified: verified.id,
+    admin: admin?.id,
+    verified: verified?.id,
     bot: botId,
   };
 
   const categories = {};
   for (const section of LAYOUT) {
-    categories[section.label] = await ensureCategory(guild, section.label, TEMPLATES[section.template](ids));
+    categories[section.label] = await step(`category "${section.label}"`, () =>
+      ensureCategory(guild, section.label, TEMPLATES[section.template](ids)));
   }
 
   const channels = {};
   for (const section of LAYOUT) {
     for (const spec of section.channels) {
-      channels[spec.label] = await ensureChannel(
-        guild, categories[section.label], spec, TEMPLATES[spec.template](ids),
-      );
+      channels[spec.label] = await step(`channel "${spec.label}"`, () =>
+        ensureChannel(guild, categories[section.label], spec, TEMPLATES[spec.template](ids)));
     }
   }
+  console.log("[setup] complete");
   return channels;
 }
 
@@ -331,11 +336,11 @@ client.on(Events.MessageCreate, async (message) => {
       .setColor(0x5865F2)
       .setTitle("亗 Server Architect setup complete 亗")
       .setDescription(
-        "Categories, channels, roles and permissions are in place. Re-running this command updates them without creating duplicates.\n\n" +
+        "Categories and channels are in place. Roles were not created or changed. Re-running this command updates channels without creating duplicates.\n\n" +
         "The Project Manager bot should post its submission button in the submission channel and forward entries to the admin-only projects channel."
       )
       .addFields(
-        { name: "Roles", value: `${ROLE.admin}\n${ROLE.verified}\n${ROLE.unverified}`, inline: true },
+        { name: "Roles used", value: `${ROLE.admin}\n${ROLE.verified}`, inline: true },
         { name: "Private admin destination", value: `<#${channels["projects"].id}>`, inline: true },
         { name: "Submission channel", value: `<#${channels["project-release"].id}>`, inline: true },
       )
@@ -344,7 +349,7 @@ client.on(Events.MessageCreate, async (message) => {
   } catch (error) {
     console.error("Setup failed:", error);
     await message.channel.send(
-      `Setup failed: ${error.message}. Confirm the bot has Manage Channels and Manage Roles, and that its role sits above the roles it manages.`
+      `Setup failed: ${error.message}. Check the Render logs for the full error. Confirm the bot's role sits above the roles it manages.`
     ).catch(() => {});
   } finally {
     running.delete(guild.id);
